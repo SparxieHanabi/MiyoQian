@@ -114,7 +114,7 @@ jobs:
           git push origin master
 
       # 镜像里烤的版本标识必须是【本仓】的 commit，不是上游 sha。
-      # 因为容器的「检查更新」查的是本仓（zhuweijun0121-dotcom/MiyoQian）的 master，
+      # 因为容器的「检查更新」查的是本仓（SparxieHanabi/MiyoQian）的 master，
       # 拿上游 sha 去比永不相等，会恒报「有更新」。这里在 push 之后取本仓 HEAD。
       - name: 计算镜像版本标识
         if: steps.check.outputs.changed == 'true'
@@ -149,7 +149,7 @@ jobs:
             ${{ env.IMAGE }}:sha-${{ steps.check.outputs.upstream_sha }}
             ${{ env.IMAGE }}:${{ steps.check.outputs.date_tag }}
           labels: |
-            org.opencontainers.image.source=https://github.com/zhuweijun0121-dotcom/MiyoQian
+            org.opencontainers.image.source=https://github.com/SparxieHanabi/MiyoQian
             org.opencontainers.image.revision=${{ steps.ver.outputs.build_commit }}
             org.opencontainers.image.created=${{ steps.ver.outputs.build_time }}
             io.miyouqian.upstream-revision=${{ steps.check.outputs.upstream_sha_full }}
