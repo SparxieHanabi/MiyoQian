@@ -21,7 +21,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
-GITHUB_OWNER = "zhuweijun0121-dotcom"
+GITHUB_OWNER = "SparxieHanabi"
 GITHUB_REPO_NAME = "MiyoQian"
 GITHUB_REPO = f"{GITHUB_OWNER}/{GITHUB_REPO_NAME}"
 GITHUB_BRANCH = "master"
