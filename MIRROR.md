@@ -99,7 +99,7 @@ docker exec -e GT_SOLVER_URL=http://host.docker.internal:10721/custom <容器名
 ## 部署
 
 ```bash
-git clone https://github.com/zhuweijun0121-dotcom/MiyoQian.git
+git clone https://github.com/SparxieHanabi/MiyoQian.git
 cd MiyoQian
 docker compose up -d          # 拉 zhu822560687/miyouqian:latest 并起服务
 ```
