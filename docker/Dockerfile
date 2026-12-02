@@ -12,7 +12,7 @@
 #   3. 额外塞一份 mirror/config.default.yaml 进镜像，首次启动时用它当默认配置
 #      （验证码默认走自建 gt-solver），见 mirror/entrypoint.sh。
 #   4. 构建期把「本仓 HEAD 的 commit」烤进镜像（ARG → ENV MIYOUQIAN_BUILD_COMMIT / LABEL）。
-#      本仓的「检查更新」改为查询 zhuweijun0121-dotcom/MiyoQian（见 patch.sh 的 updater 补丁），
+#      本仓的「检查更新」改为查询 SparxieHanabi/MiyoQian（见 patch.sh 的 updater 补丁），
 #      比对的就是这个值。没有 docker.sock 时它读不到本地镜像标签，所以必须烤进来；
 #      而且必须是本仓的 commit 而不是上游 sha —— 本仓 HEAD 是 CI 的 chore 提交，
 #      与上游 sha 永不相等，用上游 sha 会恒报「有更新」。
@@ -29,7 +29,7 @@ ARG BUILD_TIME
 ENV MIYOUQIAN_BUILD_COMMIT=${BUILD_COMMIT} \
     MIYOUQIAN_BUILD_TIME=${BUILD_TIME}
 
-LABEL org.opencontainers.image.source="https://github.com/zhuweijun0121-dotcom/MiyoQian" \
+LABEL org.opencontainers.image.source="https://github.com/SparxieHanabi/MiyoQian" \
       org.opencontainers.image.revision="${BUILD_COMMIT}" \
       org.opencontainers.image.created="${BUILD_TIME}"
 
