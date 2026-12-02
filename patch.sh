@@ -94,7 +94,7 @@ if not p.is_file():
 
 src = p.read_text(encoding="utf-8")
 MIRROR = "zhu822560687/miyouqian:latest"
-OWNER = "zhuweijun0121-dotcom"
+OWNER = "SparxieHanabi"
 done = []
 
 # ---------------------------------------------------------------- A 镜像指向
@@ -263,7 +263,7 @@ echo "✅ 兜底源补丁完成"
 #                  MIYOUQIAN_CREDENTIALS 两个本仓没有的 secret；而且本仓的签到
 #                  跑在自己的容器里，GitHub 再跑一份会互相顶掉、白烧验证码。
 #   - docker.yml   上游推 ghcr.io/marchen-orz/miyouqian：本仓属主是
-#                  zhuweijun0121-dotcom，对那个 package 没有写权限，每次 push
+#                  SparxieHanabi，对那个 package 没有写权限，每次 push
 #                  都必然失败。本仓的镜像由 sync-upstream.yml 推 Docker Hub。
 echo "=== 4) 清理上游带过来的无关 workflow ==="
 mkdir -p .github/workflows
