@@ -35,6 +35,12 @@ LABEL org.opencontainers.image.source="https://github.com/SparxieHanabi/MiyoQian
 
 WORKDIR /app
 
+# 构建标识同时写进镜像内的文件。
+# 原因：Docker Updater / fnOS 内置更新器重建容器时会「原样复制旧容器的 Env 和 Labels」，
+# 于是 MIYOUQIAN_BUILD_COMMIT 会一直是第一次部署时的旧值，界面恒报「有更新」而实际已是最新。
+# 镜像内的文件随镜像走，不会被容器配置复制，是唯一可信来源（patch.sh 里让 updater 优先读它）。
+RUN printf 'commit=%s\ntime=%s\n' "${BUILD_COMMIT}" "${BUILD_TIME}" > /app/.build-info
+
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \

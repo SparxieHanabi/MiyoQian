@@ -256,6 +256,68 @@ PYCHK
 python3 -m py_compile miyouqian/core/updater.py || fail "兜底源补丁后语法检查未通过"
 echo "✅ 兜底源补丁完成"
 
+# ---------------------------------------------------------------- 3c
+# 业务源码补丁 D：本地版本号优先读镜像内的 .build-info 文件。
+#
+# 上游 get_local_version() 在 docker 模式下先读环境变量 MIYOUQIAN_BUILD_COMMIT。
+# 上游自己的重建 helper 会主动剔除这个变量（见 build_recreate_payload），但它管不到第三方：
+# Docker Updater / fnOS 内置更新器重建容器时把旧容器的 Env、Labels 原样复制过去，
+# 于是变量永远停在第一次部署的那个 sha —— 镜像明明已经换成新版，界面却恒报「有更新」。
+# 镜像里的文件不会被容器配置复制，所以改成「文件优先，环境变量兜底」。
+echo "=== 3c) 补丁：本地版本号改读镜像内 .build-info ==="
+python3 - <<'PYCHK' || fail "updater.py 版本号来源补丁失败"
+import pathlib
+import sys
+
+p = pathlib.Path("miyouqian/core/updater.py")
+src = p.read_text(encoding="utf-8")
+
+MARK = "_build_info"
+OLD = (
+    '        info["commit"] = str(os.environ.get("MIYOUQIAN_BUILD_COMMIT") or "").strip().lower()\n'
+    '        info["commit_time"] = str(os.environ.get("MIYOUQIAN_BUILD_TIME") or "").strip()\n'
+)
+NEW = (
+    "        # 本仓改造：优先读镜像内的 .build-info（见 mirror/Dockerfile）。\n"
+    "        # Docker Updater / fnOS 内置更新器重建容器时会复制旧容器的 Env 和 Labels，\n"
+    "        # 环境变量会一直是首次部署的旧值，导致界面恒报「有更新」；文件随镜像走，不受影响。\n"
+    "        " + MARK + ": dict[str, str] = {}\n"
+    "        try:\n"
+    '            for _line in (root / ".build-info").read_text(encoding="utf-8").splitlines():\n'
+    '                _k, _sep, _v = _line.partition("=")\n'
+    "                if _sep and _k.strip() and _v.strip():\n"
+    "                    " + MARK + "[_k.strip()] = _v.strip()\n"
+    "        except Exception:\n"
+    "            " + MARK + " = {}\n"
+    '        info["commit"] = (\n'
+    "            " + MARK + '.get("commit")\n'
+    '            or str(os.environ.get("MIYOUQIAN_BUILD_COMMIT") or "")\n'
+    '        ).strip().lower()\n'
+    '        info["commit_time"] = (\n'
+    "            " + MARK + '.get("time")\n'
+    '            or str(os.environ.get("MIYOUQIAN_BUILD_TIME") or "")\n'
+    '        ).strip()\n'
+)
+
+if MARK in src:
+    print("   (已改为读 .build-info，跳过)")
+elif OLD in src:
+    src = src.replace(OLD, NEW, 1)
+    p.write_text(src, encoding="utf-8")
+    print("   (已改为文件优先，环境变量兜底)")
+else:
+    sys.exit("找不到 get_local_version 里读取 BUILD_COMMIT 的两行，上游可能改动了该函数")
+
+final = p.read_text(encoding="utf-8")
+if MARK not in final:
+    sys.exit("版本号来源补丁校验失败：标记缺失")
+if OLD in final:
+    sys.exit("版本号来源补丁校验失败：仍是环境变量优先")
+print("   ✅ 校验通过（本地版本 = 镜像内 .build-info，Env 仅兜底）")
+PYCHK
+python3 -m py_compile miyouqian/core/updater.py || fail "版本号来源补丁后语法检查未通过"
+echo "✅ 版本号来源补丁完成"
+
 # ---------------------------------------------------------------- 4
 # 删掉上游带过来、但本仓不该跑的 workflow。
 # merge -X theirs 会把它们加回来，所以每次同步后必须再删一次。
