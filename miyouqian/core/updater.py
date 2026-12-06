@@ -746,8 +746,25 @@ def get_local_version(
     }
 
     if mode == "docker":
-        info["commit"] = str(os.environ.get("MIYOUQIAN_BUILD_COMMIT") or "").strip().lower()
-        info["commit_time"] = str(os.environ.get("MIYOUQIAN_BUILD_TIME") or "").strip()
+        # 本仓改造：优先读镜像内的 .build-info（见 mirror/Dockerfile）。
+        # Docker Updater / fnOS 内置更新器重建容器时会复制旧容器的 Env 和 Labels，
+        # 环境变量会一直是首次部署的旧值，导致界面恒报「有更新」；文件随镜像走，不受影响。
+        _build_info: dict[str, str] = {}
+        try:
+            for _line in (root / ".build-info").read_text(encoding="utf-8").splitlines():
+                _k, _sep, _v = _line.partition("=")
+                if _sep and _k.strip() and _v.strip():
+                    _build_info[_k.strip()] = _v.strip()
+        except Exception:
+            _build_info = {}
+        info["commit"] = (
+            _build_info.get("commit")
+            or str(os.environ.get("MIYOUQIAN_BUILD_COMMIT") or "")
+        ).strip().lower()
+        info["commit_time"] = (
+            _build_info.get("time")
+            or str(os.environ.get("MIYOUQIAN_BUILD_TIME") or "")
+        ).strip()
         info["image"] = MIRROR_IMAGE
 
         client = DockerSocketClient(socket_path=socket_path)
