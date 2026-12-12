@@ -192,6 +192,23 @@ button {
   min-width: 0;
 }
 
+.repo-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  color: var(--muted);
+  font-size: 13px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.repo-link svg { flex: none; }
+.repo-link:hover, .repo-link:focus-visible {
+  color: var(--primary-strong);
+  text-decoration: underline;
+}
+
 .eyebrow {
   margin: 0 0 3px;
   color: var(--primary-strong);
@@ -1025,6 +1042,62 @@ textarea:focus {
   -webkit-mask: var(--check-icon) center / contain no-repeat;
   mask: var(--check-icon) center / contain no-repeat;
 }
+
+.bbs-controls {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.bbs-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.bbs-switch { margin-left: auto; }
+.bbs-switch:has(:disabled) { color: var(--muted); cursor: not-allowed; }
+
+.bbs-controls .bbs-switch input[type="checkbox"] {
+  width: 38px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 20px;
+  background: #8596aa;
+  transition: background-color 160ms ease;
+}
+
+.bbs-controls .bbs-switch input[type="checkbox"]:checked {
+  background: var(--primary);
+}
+
+.bbs-controls .bbs-switch input[type="checkbox"]::after {
+  inset: 3px auto auto 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  -webkit-mask: none;
+  mask: none;
+  opacity: 1;
+  transform: translateX(0);
+  transition: transform 160ms ease;
+}
+
+.bbs-controls .bbs-switch input[type="checkbox"]:checked::after {
+  transform: translateX(16px);
+}
+
+/* 智能模式保留手动勾选值，但不展示为当前账号的任务。 */
+#bbsTaskChoices.is-smart span {
+  background: var(--panel-soft);
+  border-color: var(--line);
+  color: var(--muted);
+  font-weight: 400;
+  opacity: 1;
+}
+
+#bbsTaskChoices.is-smart span::before { display: none; }
 
 #accounts {
   display: grid;

@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Callable, Mapping
 
 from .http import ApiClient
 
 DAMAGOU_URL = "http://api.damagou.top/apiv1/jiyanRecognize.html"
+DAMAGOU_V4_URL = "http://api.damagou.top/apiv1/jiyan4Recognize.html"
+V4_RESULT_FIELDS = ("lot_number", "captcha_output", "pass_token", "gen_time")
 CUSTOM_DEFAULT_TIMEOUT = 120
 CUSTOM_MAX_ATTEMPTS = 3
 CUSTOM_MAX_WAIT_SECONDS = 60
@@ -26,9 +28,65 @@ DAMAGOU_BALANCE_INSUFFICIENT_MESSAGE = "打码狗余额不足，请充值后重�
 
 
 @dataclass(frozen=True)
+class CaptchaTask:
+    """一次待识别的极验验证码，由 parse_task 从米游社返回的 data 中解析。"""
+
+    version: int
+    gt: str = ""
+    challenge: str = ""
+    success: int | None = None
+    captcha_id: str = ""
+    risk_type: str = ""
+
+
+@dataclass(frozen=True)
 class CaptchaSolution:
+    """极验 v3 识别结果。"""
+
     validate: str
     challenge: str
+
+    def verification_body(self) -> dict[str, str]:
+        return {
+            "geetest_challenge": self.challenge,
+            "geetest_validate": self.validate,
+            "geetest_seccode": f"{self.validate}|jordan",
+        }
+
+
+@dataclass(frozen=True)
+class CaptchaSolutionV4:
+    """极验 v4 (GT4) 识别结果，字段与 gt4.js 的 getValidate() 一致。"""
+
+    captcha_id: str
+    lot_number: str
+    captcha_output: str
+    pass_token: str
+    gen_time: str
+
+    def verification_body(self) -> dict[str, str]:
+        return asdict(self)
+
+
+Solution = CaptchaSolution | CaptchaSolutionV4
+
+
+def parse_task(raw: Mapping[str, Any]) -> CaptchaTask | None:
+    """自动判断验证码版本。
+
+    v4 时米游社仍把 captcha_id 放在 gt 字段里，并且不返回 challenge，
+    以 use_v4 为准，缺失时看有没有 challenge / risk_type。
+    """
+    gt = str(raw.get("gt") or raw.get("captcha_id") or "").strip()
+    challenge = str(raw.get("challenge") or "").strip()
+    risk_type = str(raw.get("risk_type") or "").strip()
+    if not gt:
+        return None
+    if _truthy(raw.get("use_v4")) or (not challenge and risk_type):
+        return CaptchaTask(version=4, captcha_id=gt, risk_type=risk_type)
+    if not challenge:
+        return None
+    return CaptchaTask(version=3, gt=gt, challenge=challenge, success=_optional_int(raw.get("success")))
 
 
 def is_enabled(config: dict[str, Any]) -> bool:
@@ -43,71 +101,49 @@ def active_provider_label(config: dict[str, Any]) -> str:
     return PROVIDER_LABELS.get(provider, provider or "验证码渠道")
 
 
-def solve_game_captcha(
+def solve(
     client: ApiClient,
     config: dict[str, Any],
-    gt: str,
-    challenge: str,
+    task: CaptchaTask,
     emit: Callable[[str], None] | None = None,
-) -> CaptchaSolution | None:
-    return _solve(client, config, gt, challenge, None, emit)
-
-
-def solve_bbs_captcha(
-    client: ApiClient,
-    config: dict[str, Any],
-    gt: str,
-    challenge: str,
-    geetest_success: int | None = None,
-    emit: Callable[[str], None] | None = None,
-) -> CaptchaSolution | None:
-    return _solve(client, config, gt, challenge, geetest_success, emit)
-
-
-def _solve(
-    client: ApiClient,
-    config: dict[str, Any],
-    gt: str,
-    challenge: str,
-    geetest_success: int | None,
-    emit: Callable[[str], None] | None,
-) -> CaptchaSolution | None:
+) -> Solution | None:
     channel = _active_channel(config)
     if not channel:
         return None
     if channel.get("provider") == "custom":
-        return _solve_custom(client, config, channel, gt, challenge, emit)
-    return _solve_damagou(client, config, channel, gt, challenge, geetest_success, emit)
+        return _solve_custom(client, config, channel, task, emit)
+    return _solve_damagou(client, config, channel, task, emit)
 
 
 def _solve_damagou(
     client: ApiClient,
     config: dict[str, Any],
     channel: dict[str, Any],
-    gt: str,
-    challenge: str,
-    geetest_success: int | None,
+    task: CaptchaTask,
     emit: Callable[[str], None] | None,
-) -> CaptchaSolution | None:
+) -> Solution | None:
     try:
-        params: dict[str, Any] = {
-            "userkey": str(channel.get("userkey") or "").strip(),
-            "gt": gt,
-            "challenge": challenge,
-            "isJson": "2",
-        }
-        captcha_type = str(channel.get("type") or "").strip()
-        if captcha_type:
-            params["type"] = captcha_type
-        if geetest_success == 0:
-            params["success"] = 0
+        params: dict[str, Any] = {"userkey": str(channel.get("userkey") or "").strip(), "isJson": "2"}
+        if task.version == 4:
+            url = DAMAGOU_V4_URL
+            params["captchaId"] = task.captcha_id
+            if task.risk_type:
+                params["riskType"] = task.risk_type
+        else:
+            url = DAMAGOU_URL
+            params.update(gt=task.gt, challenge=task.challenge)
+            captcha_type = str(channel.get("type") or "").strip()
+            if captcha_type:
+                params["type"] = captcha_type
+            if task.success == 0:
+                params["success"] = 0
         # 识别请求不做读超时重试：服务端可能已经开始识别（且按次计费），重发会白等数倍时间
-        data = client.get_json(DAMAGOU_URL, params=params, timeout=float(channel.get("timeout") or 60), retries=0)
+        data = client.get_json(url, params=params, timeout=float(channel.get("timeout") or 60), retries=0)
         if is_damagou_balance_insufficient(data):
             if emit:
                 emit(DAMAGOU_BALANCE_INSUFFICIENT_MESSAGE)
             return None
-        solution = _parse_damagou_response(data)
+        solution = _parse_damagou_response(data, task)
         if not solution and emit:
             emit(f"{active_provider_label(config)}验证码识别失败: {data.get('msg') or '未知错误'}")
         return solution
@@ -121,10 +157,9 @@ def _solve_custom(
     client: ApiClient,
     config: dict[str, Any],
     channel: dict[str, Any],
-    gt: str,
-    challenge: str,
+    task: CaptchaTask,
     emit: Callable[[str], None] | None,
-) -> CaptchaSolution | None:
+) -> Solution | None:
     """调用遵循《自定义打码接口规范》的服务，规范见 webui/custom-captcha-api.md。"""
     label = active_provider_label(config)
 
@@ -134,7 +169,13 @@ def _solve_custom(
 
     try:
         url = str(channel.get("url") or "").strip()
-        params = {"gt": gt, "challenge": challenge}
+        params: dict[str, Any]
+        if task.version == 4:
+            params = {"version": 4, "captcha_id": task.captcha_id}
+            if task.risk_type:
+                params["risk_type"] = task.risk_type
+        else:
+            params = {"version": 3, "gt": task.gt, "challenge": task.challenge}
         api_key = str(channel.get("api_key") or "").strip()
         headers = {"X-API-Key": api_key} if api_key else {}
         timeout = float(channel.get("timeout") or CUSTOM_DEFAULT_TIMEOUT)
@@ -145,9 +186,10 @@ def _solve_custom(
             )
             code = _response_code(data)
             if code == 0:
-                solution = _parse_custom_response(data, challenge)
+                solution = _parse_custom_response(data, task)
                 if not solution:
-                    fail("接口返回成功但缺少 data.validate")
+                    required = V4_RESULT_FIELDS if task.version == 4 else ("validate",)
+                    fail(f"接口返回成功但缺少 {' / '.join(f'data.{name}' for name in required)}")
                 return solution
             if attempt < CUSTOM_MAX_ATTEMPTS and code in CUSTOM_RETRY_WITH_DELAY:
                 delay = _retry_after_seconds(response_headers)
@@ -181,15 +223,21 @@ def _format_custom_error(data: Mapping[str, Any], code: int | None) -> str:
     return f"{text} (request_id={request_id})" if request_id else text
 
 
-def _parse_custom_response(data: Mapping[str, Any], request_challenge: str) -> CaptchaSolution | None:
+def _parse_custom_response(data: Mapping[str, Any], task: CaptchaTask) -> Solution | None:
     payload = data.get("data")
     if not isinstance(payload, dict):
         return None
+    if task.version == 4:
+        fields = {name: str(payload.get(name) or "").strip() for name in V4_RESULT_FIELDS}
+        if not all(fields.values()):
+            return None
+        captcha_id = str(payload.get("captcha_id") or "").strip() or task.captcha_id
+        return CaptchaSolutionV4(captcha_id=captcha_id, **fields)
     validate = str(payload.get("validate") or "").strip()
     if not validate:
         return None
-    # 规范保证 data.challenge 原样回显请求值，缺失时以请求值兜底
-    challenge = str(payload.get("challenge") or "").strip() or request_challenge
+    # data.challenge 缺失时以请求值兜底
+    challenge = str(payload.get("challenge") or "").strip() or task.challenge
     return CaptchaSolution(validate=validate, challenge=challenge)
 
 
@@ -217,10 +265,23 @@ def _active_channel(config: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def _parse_damagou_response(data: dict[str, Any]) -> CaptchaSolution | None:
+def _parse_damagou_response(data: dict[str, Any], task: CaptchaTask) -> Solution | None:
     if str(data.get("status")) != "0":
         return None
     raw = str(data.get("data") or "")
+    if task.version == 4:
+        # 打码狗 v4 返回 lot_number|pass_token|gen_time|captcha_output
+        parts = [part.strip() for part in raw.split("|")]
+        if len(parts) != 4 or not all(parts):
+            return None
+        lot_number, pass_token, gen_time, captcha_output = parts
+        return CaptchaSolutionV4(
+            captcha_id=task.captcha_id,
+            lot_number=lot_number,
+            captcha_output=captcha_output,
+            pass_token=pass_token,
+            gen_time=gen_time,
+        )
     if "|" not in raw:
         return None
     challenge, validate = raw.split("|", 1)
@@ -229,6 +290,19 @@ def _parse_damagou_response(data: dict[str, Any]) -> CaptchaSolution | None:
     if not challenge or not validate:
         return None
     return CaptchaSolution(validate=validate, challenge=challenge)
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true"}
+    return bool(value)
+
+
+def _optional_int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def is_damagou_balance_insufficient(data: dict[str, Any]) -> bool:

@@ -10,13 +10,15 @@ import pathlib
 import threading
 import time
 import uuid
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 from .. import constants as c
+from ..core import captcha as captchalib
 from ..core import cookies, crypto
 from ..core import device as devicelib
 from ..core.http import ApiClient
+from ..core.verification import captcha_max_retries
 
 
 class _QrRefreshed(Exception):
@@ -183,14 +185,20 @@ class QRLogin(PassportLogin):
         }
 
 class CaptchaLogin(PassportLogin):
+    def __init__(
+        self,
+        client: ApiClient,
+        device: dict[str, Any],
+        config: dict[str, Any] | None = None,
+        emit: Callable[[str], None] | None = None,
+    ) -> None:
+        super().__init__(client, device)
+        self.config = config or {}
+        self.emit = emit
+
     def create_captcha(self, phone: str, aigis: str = "") -> dict[str, str]:
         body = {"area_code": passport_rsa_encrypt("+86"), "mobile": passport_rsa_encrypt(phone)}
-        data, headers = self.client.post_json_with_headers(
-            c.LOGIN_CAPTCHA_URL,
-            json=body,
-            headers=self._captcha_headers(aigis, create=True),
-        )
-        ensure_ok_or_aigis(data, headers, "发送短信验证码失败")
+        data = self._post_with_aigis(c.LOGIN_CAPTCHA_URL, body, aigis, True, "发送短信验证码失败")
         payload = data.get("data", {})
         action_type = str(payload.get("action_type") or "")
         if not action_type:
@@ -210,12 +218,7 @@ class CaptchaLogin(PassportLogin):
             "action_type": action_type,
             "captcha": captcha,
         }
-        data, headers = self.client.post_json_with_headers(
-            c.LOGIN_BY_MOBILE_CAPTCHA_URL,
-            json=body,
-            headers=self._captcha_headers(aigis, create=False),
-        )
-        ensure_ok_or_aigis(data, headers, "短信验证码登录失败")
+        data = self._post_with_aigis(c.LOGIN_BY_MOBILE_CAPTCHA_URL, body, aigis, False, "短信验证码登录失败")
         payload = data.get("data", {})
         user_info = payload.get("user_info") or {}
         token = payload.get("token") or {}
@@ -225,6 +228,49 @@ class CaptchaLogin(PassportLogin):
         if not stoken or not mid or not aid:
             raise RuntimeError("短信验证码登录结果缺少 stoken/mid/aid")
         return {"stoken": stoken, "mid": mid, "stuid": aid}
+
+    def _post_with_aigis(
+        self, url: str, body: dict[str, Any], aigis: str, create: bool, message: str
+    ) -> dict[str, Any]:
+        """要求人机验证时先用已配置的打码渠道自动过，过不了再交给网页弹窗手动验证。"""
+        auto_left = captcha_max_retries(self.config) if captchalib.is_enabled(self.config) else 0
+        while True:
+            data, headers = self.client.post_json_with_headers(
+                url, json=body, headers=self._captcha_headers(aigis, create=create)
+            )
+            if data.get("retcode") == 0:
+                return data
+            raw_aigis = str(headers.get("x-rpc-aigis") or "") if headers is not None else ""
+            if not raw_aigis:
+                ensure_ok(data, message)
+            aigis = self._solve_aigis(raw_aigis) if auto_left > 0 else ""
+            auto_left -= 1
+            if not aigis:
+                raise AigisRequired(
+                    f"{message}: 接口要求完成官方人机验证(AIGIS)；"
+                    f"retcode={data.get('retcode')} message={data.get('message')}",
+                    raw_aigis,
+                )
+
+    def _solve_aigis(self, raw_aigis: str) -> str:
+        """x-rpc-aigis 响应头 → 打码 → 回传用的 "session_id;base64(验证结果 JSON)"。"""
+        try:
+            outer = json.loads(raw_aigis)
+            inner = outer.get("data")
+            inner = json.loads(inner) if isinstance(inner, str) else inner
+            session_id = str(outer.get("session_id") or "")
+            task = captchalib.parse_task(inner if isinstance(inner, dict) else {})
+        except (ValueError, AttributeError):
+            task, session_id = None, ""
+        if not task or not session_id:
+            return ""
+        if self.emit:
+            self.emit(f"登录触发人机验证，正在调用{captchalib.active_provider_label(self.config)}识别")
+        solution = captchalib.solve(self.client, self.config, task, self.emit)
+        if not solution:
+            return ""
+        result = json.dumps(solution.verification_body(), separators=(",", ":"))
+        return f"{session_id};{base64.b64encode(result.encode('utf-8')).decode('ascii')}"
 
     def _captcha_headers(self, aigis: str, create: bool) -> dict[str, str]:
         headers = {
@@ -286,17 +332,3 @@ def ensure_ok(data: dict[str, Any], message: str) -> None:
     if data.get("retcode") != 0:
         raise RuntimeError(f"{message}: retcode={data.get('retcode')} message={data.get('message')}")
 
-
-def ensure_ok_or_aigis(data: dict[str, Any], headers: Any, message: str) -> None:
-    if data.get("retcode") == 0:
-        return
-    aigis = ""
-    if headers is not None:
-        aigis = str(headers.get("x-rpc-aigis") or "")
-    if aigis:
-        raise AigisRequired(
-            f"{message}: 接口要求完成官方人机验证(AIGIS)；"
-            f"retcode={data.get('retcode')} message={data.get('message')}",
-            aigis,
-        )
-    ensure_ok(data, message)

@@ -63,6 +63,8 @@ ARCHIVE_ALLOWED_FILES = {
 }
 ARCHIVE_ALLOWED_DIRS = ("miyouqian", "docker")
 DEPENDENCY_FILES = {"pyproject.toml", "uv.lock", "requirements.txt"}
+# uv sync / uv run 换源或换 uv 版本时会自动重写 lock，不算用户修改，更新前直接还原
+AUTO_RESTORE_FILES = {"uv.lock"}
 
 ProgressCallback = Callable[[str], None]
 
@@ -739,6 +741,7 @@ def get_local_version(
         "branch": GITHUB_BRANCH,
         "dirty": False,
         "dirty_files": [],
+        "restorable_files": [],
         "image": "",
         "docker_socket_available": False,
         "docker_socket_error": "",
@@ -818,7 +821,9 @@ def get_local_version(
                     info["commit_message"] = lines[1].strip()
             status = _run_git(["status", "--porcelain", "--untracked-files=no"], root, timeout=10.0)
             if status.returncode == 0:
-                dirty_files = [line[3:].strip() for line in status.stdout.splitlines() if line.strip()]
+                changed = [line[3:].strip() for line in status.stdout.splitlines() if line.strip()]
+                dirty_files = [path for path in changed if path not in AUTO_RESTORE_FILES]
+                info["restorable_files"] = [path for path in changed if path in AUTO_RESTORE_FILES]
                 info["dirty_files"] = dirty_files
                 info["dirty"] = bool(dirty_files)
         except Exception:
@@ -924,9 +929,10 @@ def _sync_dependencies(project_root: pathlib.Path, on_progress: ProgressCallback
         res = subprocess.run(cmd, cwd=str(project_root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180.0)
         if res.returncode == 0:
             return "uv sync 完成"
-        # 回退清华 PyPI 源
+        # 回退清华 PyPI 源：--frozen 会沿用 lock 里的 pypi.org 下载地址，镜像不生效，
+        # 所以这里去掉 --frozen 让 uv 按镜像重写 lock（版本保持不变，lock 改动会被忽略并在下次更新前还原）
         res2 = subprocess.run(
-            [*cmd, "--index-url", "https://pypi.tuna.tsinghua.edu.cn/simple"],
+            [uv_bin, "sync", "--no-dev", "--index-url", "https://pypi.tuna.tsinghua.edu.cn/simple"],
             cwd=str(project_root),
             capture_output=True,
             text=True,
@@ -1042,6 +1048,11 @@ def apply_git_update(
 
     if on_progress:
         on_progress(f"正在合并到 {short_sha(target_commit)}…")
+    restorable = local.get("restorable_files") or []
+    if restorable:
+        restore = _run_git(["checkout", "--", *restorable], root, timeout=15.0)
+        if restore.returncode != 0:
+            raise RuntimeError(f"还原 {'、'.join(restorable)} 失败: {(restore.stderr or restore.stdout).strip()}")
     merge = _run_git(["merge", "--ff-only", "FETCH_HEAD"], root, timeout=30.0)
     if merge.returncode != 0:
         raise RuntimeError(f"无法快进合并（本地分支可能已分叉）: {(merge.stderr or merge.stdout).strip()}")

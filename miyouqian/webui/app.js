@@ -282,14 +282,25 @@ function updateTaskDependencyState() {
     );
   }
   if (bbsToggle) {
+    const smart = $("bbsSmartMode");
+    smart.disabled = !bbsToggle.checked;
     setTaskGroupDisabled(
-      "bbsTaskGroup",
-      "#bbsCheckin, #bbsRead, #bbsLike, #bbsShare",
-      !bbsToggle.checked,
+      "bbsTaskChoices",
+      "input",
+      !bbsToggle.checked || smart.checked,
     );
+    $("bbsTaskChoices").classList.toggle("is-smart", smart.checked);
+    $("bbsModeNote").textContent = smart.checked
+      ? "按每个国服账号的进度执行未完成的任务，可在上方选择版块。"
+      : "仅对国服账号生效，国际服账号会自动跳过。";
     // 看帖 / 点赞 / 分享也要用版块列表，所以只要米游币任务开着就显示
     $("bbsForumChips")?.classList.toggle("is-hidden", !bbsToggle.checked);
-    setTaskGroupDisabled("bbsTaskGroup", "[data-bbs-forum]", !bbsToggle.checked);
+    setTaskGroupDisabled("bbsForumChips", "[data-bbs-forum]", !bbsToggle.checked);
+    const state = taskModalEl?.querySelector("[data-task-modal-state]");
+    if (state) {
+      const count = $("bbsForumChips").querySelectorAll("input:checked").length;
+      state.textContent = bbsToggle.checked ? bbsStateText(smart.checked, count) : "已关闭";
+    }
   }
 
   updateAccountCloudGameInputs();
@@ -326,7 +337,11 @@ function taskModuleStateText(kind) {
     return `已启用 · ${(config.cloud_games?.enabled || []).length} 个云游戏`;
   }
   const forums = (config.bbs?.forums || defaultBbsForums).length;
-  return `已启用 · ${forums} 个版块`;
+  return bbsStateText(config.bbs?.smart_mode !== false, forums);
+}
+
+function bbsStateText(smart, count) {
+  return `${smart ? "智能模式" : "手动模式"} · ${count} 个版块`;
 }
 
 function renderTaskButtons() {
@@ -772,12 +787,18 @@ function renderTaskModalBody() {
     return;
   }
   body.innerHTML = `
-    <label class="check-row">
-      <input id="bbsTasks" type="checkbox" ${taskModuleEnabled("bbs") ? "checked" : ""} />
-      <span>启用米游币任务</span>
-    </label>
+    <div class="check-row bbs-controls">
+      <label>
+        <input id="bbsTasks" type="checkbox" ${taskModuleEnabled("bbs") ? "checked" : ""} />
+        <span>启用米游币任务</span>
+      </label>
+      <label class="bbs-switch">
+        <span>智能模式</span>
+        <input id="bbsSmartMode" type="checkbox" role="switch" aria-describedby="bbsModeNote" ${config.bbs?.smart_mode !== false ? "checked" : ""} />
+      </label>
+    </div>
     <div class="task-group" id="bbsTaskGroup">
-      <div class="choice-toggles cols-4">
+      <div class="choice-toggles cols-4" id="bbsTaskChoices">
         <label class="choice-toggle">
           <input id="bbsCheckin" type="checkbox" ${config.bbs?.checkin !== false ? "checked" : ""} />
           <span>社区签到</span>
@@ -797,7 +818,7 @@ function renderTaskModalBody() {
       </div>
       <div class="choice-toggles cols-3" id="bbsForumChips"></div>
     </div>
-    <p class="task-note">仅对国服账号生效，国际服账号会自动跳过。</p>
+    <p class="task-note" id="bbsModeNote"></p>
   `;
   renderBbsForums();
 }
@@ -836,6 +857,7 @@ async function saveTaskModal() {
     );
   } else {
     config.features.bbs_tasks = Boolean($("bbsTasks")?.checked);
+    config.bbs.smart_mode = $("bbsSmartMode").checked;
     config.bbs.checkin = Boolean($("bbsCheckin")?.checked);
     config.bbs.read = Boolean($("bbsRead")?.checked);
     config.bbs.like = Boolean($("bbsLike")?.checked);

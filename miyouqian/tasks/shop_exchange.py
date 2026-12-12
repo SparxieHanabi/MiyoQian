@@ -14,6 +14,7 @@ from .. import constants as c
 from ..auth.login import refresh_cookie_token
 from ..core import device as devicelib
 from ..core.http import ApiClient
+from ..core.verification import CAPTCHA_RETCODE, Verifier
 
 EmitFn = Callable[[str], None]
 BJT = timezone(timedelta(hours=8))
@@ -38,6 +39,9 @@ TERMINAL_CONFIRM_HITS = 2
 def terminal_failure_reason(retcode: Any, message: str) -> str:
     if retcode in LOGIN_RETCODES:
         return "登录已失效"
+    if retcode == CAPTCHA_RETCODE:
+        # 走到这里说明验证码已经识别过仍未通过（或没开识别），再重试只会反复打码
+        return "触发验证码"
     for reason, keywords in TERMINAL_FAILURES:
         if any(keyword in message for keyword in keywords):
             return reason
@@ -58,13 +62,16 @@ class ShopExchange:
         self.device = config["device"]
         self.emit = emit
         self._cookie_refreshed = False
+        self.verifier = Verifier(client, config, self.account, self.device, emit)
 
     def goods(self, game: str = "", max_pages: int = 5) -> dict[str, Any]:
         raw_goods: list[dict[str, Any]] = []
         games: list[dict[str, str]] = []
         for page in range(1, max_pages + 1):
-            data = self.client.get_json(
+            data = self.verifier.get(
                 c.MALL_GOODS_LIST_URL,
+                self._goods_headers,
+                "获取商品列表",
                 params={
                     "app_id": 1,
                     "point_sn": "myb",
@@ -72,7 +79,6 @@ class ShopExchange:
                     "page": page,
                     "game": game,
                 },
-                headers=self._goods_headers(),
             )
             if data.get("retcode") != 0:
                 raise ValueError(str(data.get("message") or "商品列表获取失败"))
@@ -95,10 +101,11 @@ class ShopExchange:
         return normalize_good(self._good_detail_raw(goods_id))
 
     def _good_detail_raw(self, goods_id: str) -> dict[str, Any]:
-        data = self.client.get_json(
+        data = self.verifier.get(
             c.MALL_GOOD_DETAIL_URL,
+            self._goods_headers,
+            "获取商品详情",
             params={"app_id": 1, "point_sn": "myb", "goods_id": goods_id},
-            headers=self._goods_headers(),
         )
         if data.get("retcode") != 0:
             raise ValueError(str(data.get("message") or "商品详情获取失败"))
@@ -132,10 +139,11 @@ class ShopExchange:
 
     def _account_get(self, url: str, params: dict[str, Any], origin: str) -> dict[str, Any]:
         while True:
-            data = self.client.get_json(
+            data = self.verifier.get(
                 url,
+                lambda: self._account_headers(host="api-takumi.mihoyo.com", origin=origin),
+                "获取账号信息",
                 params=params,
-                headers=self._account_headers(host="api-takumi.mihoyo.com", origin=origin),
             )
             reason = terminal_failure_reason(data.get("retcode"), str(data.get("message") or ""))
             if reason != "登录已失效" or not self._refresh_cookie():
@@ -206,7 +214,7 @@ class ShopExchange:
         if uid and region and game_biz:
             body.update({"uid": uid, "region": region, "game_biz": game_biz})
         started = time.time()
-        data = self.client.post_json(c.MALL_EXCHANGE_URL, json=body, headers=self._exchange_headers(plan))
+        data = self.verifier.post(c.MALL_EXCHANGE_URL, lambda: self._exchange_headers(plan), "商品兑换", json=body)
         retcode = data.get("retcode")
         message = str(data.get("message") or "")
         ok = retcode == 0

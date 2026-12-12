@@ -887,7 +887,7 @@ class WebApp:
             if self.login_state.get("running"):
                 raise RuntimeError("扫码登录正在进行")
         with ApiClient() as client:
-            login = CaptchaLogin(client, self._login_device(client))
+            login = self._captcha_login(client)
             result = login.create_captcha(phone, aigis)
         self.log(f"账号 {account_name} 已发送验证码", "auth")
         return result
@@ -914,7 +914,7 @@ class WebApp:
             if self.login_state.get("running"):
                 raise RuntimeError("扫码登录正在进行")
         with ApiClient() as client:
-            login = CaptchaLogin(client, self._login_device(client))
+            login = self._captcha_login(client)
             token_data = login.login_by_mobile_captcha(phone, captcha, action_type, aigis)
             account_data = self._complete_login_data(login, token_data)
         account = self._save_login_account(account_index, account_snapshot, account_data, draft)
@@ -980,6 +980,16 @@ class WebApp:
             "message": message,
             "account_data": account_data,
         }
+
+    def _captcha_login(self, client: ApiClient) -> CaptchaLogin:
+        with self.lock:
+            captcha_config = {"captcha": copy.deepcopy(self.config.get("captcha") or {})}
+        return CaptchaLogin(
+            client,
+            self._login_device(client),
+            captcha_config,
+            lambda message: self.log(message, "auth"),
+        )
 
     def _login_device(self, client: ApiClient) -> dict[str, Any]:
         """登录用的设备档案快照。fp 先尽量申请好；申请不到就不带这个头，不拿随机串顶替。"""

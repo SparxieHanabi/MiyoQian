@@ -46,6 +46,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled": ["genshin", "zzz"],
     },
     "bbs": {
+        "smart_mode": True,
         "forums": [5, 2],
         "checkin": True,
         "read": False,
@@ -182,6 +183,7 @@ def normalize_config(config: dict[str, Any]) -> None:
     if not isinstance(bbs, dict):
         bbs = {}
         config["bbs"] = bbs
+    bbs["smart_mode"] = parse_bool(bbs.get("smart_mode", True))
     bbs["checkin"] = parse_bool(bbs.get("checkin", True))
     raw_forums = bbs.get("forums")
     if isinstance(raw_forums, list):

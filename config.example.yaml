@@ -83,6 +83,7 @@ cloud_games:
     - zzz
 
 bbs:
+  smart_mode: true  # 按账号任务进度自动选择任务，关闭后使用下方四项手动配置
   forums:
     - 5
     - 2
