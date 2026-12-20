@@ -86,6 +86,7 @@ echo "✅ docker/entrypoint.sh 已更新（首次启动用本仓默认配置）"
 echo "=== 3) 补丁：updater.py（镜像指向本仓 + 检查更新查本仓）==="
 python3 - <<'PY' || fail "updater.py 补丁失败"
 import pathlib
+import re
 import sys
 
 p = pathlib.Path("miyouqian/core/updater.py")
@@ -95,13 +96,26 @@ if not p.is_file():
 src = p.read_text(encoding="utf-8")
 MIRROR = "zhu822560687/miyouqian:latest"
 OWNER = "SparxieHanabi"
-done = []
+applied = []
+
+
+def ensure(marker, old, new, label):
+    """逐处幂等：目标串已在就跳过；否则必须命中 old 锚点，找不到立即失败。
+
+    不能再用「一个总标记存在就跳过整块」——上游改到相邻行时 merge -X theirs
+    会把我们某一处改动整段换回上游版本，而其它标记还在，整块跳过就漏打了。
+    """
+    global src
+    if marker in src:
+        return
+    if old not in src:
+        sys.exit(f"找不到 {label} 的锚点，上游可能改动了该处代码")
+    src = src.replace(old, new, 1)
+    applied.append(label)
+
 
 # ---------------------------------------------------------------- A 镜像指向
-if f'MIRROR_IMAGE = "{MIRROR}"' in src:
-    print("   A) 镜像指向已是本仓，跳过")
-else:
-    # 1) 常量
+if f'MIRROR_IMAGE = "{MIRROR}"' not in src:
     anchor = 'GHCR_DEFAULT_IMAGE = f"{GHCR_REGISTRY}/{GHCR_IMAGE_PATH}:latest"\n'
     if anchor not in src:
         sys.exit("找不到 GHCR_DEFAULT_IMAGE 定义，上游可能改动了该常量")
@@ -113,69 +127,73 @@ else:
         + f'MIRROR_IMAGE = "{MIRROR}"\n',
         1,
     )
+    applied.append("MIRROR_IMAGE 常量")
 
-    # 2) 无 docker.sock 时展示的"当前镜像"
-    old = '        info["image"] = GHCR_DEFAULT_IMAGE\n'
-    if old not in src:
-        sys.exit('找不到 get_local_version 里的 info["image"] 赋值')
-    src = src.replace(old, '        info["image"] = MIRROR_IMAGE\n', 1)
+# A2) 无 docker.sock 时展示的"当前镜像"
+ensure(
+    'info["image"] = MIRROR_IMAGE',
+    '        info["image"] = GHCR_DEFAULT_IMAGE\n',
+    '        info["image"] = MIRROR_IMAGE\n',
+    'get_local_version 的 info["image"]',
+)
 
-    # 3) 手动命令提示里的镜像是 local 的兜底
-    old = 'build_docker_manual_command(local.get("image") or GHCR_DEFAULT_IMAGE, ghcr_mirror=ghcr_mirror)'
-    if old not in src:
-        sys.exit("找不到 manual_command 的调用点")
-    src = src.replace(
-        old,
-        'build_docker_manual_command(local.get("image") or MIRROR_IMAGE, ghcr_mirror=ghcr_mirror)',
-        1,
-    )
+# A3) 手动命令提示里的镜像兜底
+ensure(
+    'local.get("image") or MIRROR_IMAGE',
+    'build_docker_manual_command(local.get("image") or GHCR_DEFAULT_IMAGE, ghcr_mirror=ghcr_mirror)',
+    'build_docker_manual_command(local.get("image") or MIRROR_IMAGE, ghcr_mirror=ghcr_mirror)',
+    "manual_command 的镜像兜底",
+)
 
-    # 4) 真正执行更新时的镜像兜底
-    old = 'or GHCR_DEFAULT_IMAGE).strip()'
-    if old not in src:
-        sys.exit("找不到 apply_docker_update 里的 current_image_ref 兜底")
-    src = src.replace(old, 'or MIRROR_IMAGE).strip()', 1)
+# A4) 真正执行更新时的镜像兜底
+ensure(
+    'or MIRROR_IMAGE).strip()',
+    'or GHCR_DEFAULT_IMAGE).strip()',
+    'or MIRROR_IMAGE).strip()',
+    "apply_docker_update 的 current_image_ref 兜底",
+)
 
-    # 5) Docker Hub 镜像不该被拼上 ghcr 加速源
-    old_doc = '    """生成给未挂载 docker.sock 用户的宿主机更新命令提示。"""\n'
-    if old_doc not in src:
-        sys.exit("找不到 build_docker_manual_command 的文档字符串")
-    src = src.replace(
-        old_doc,
-        old_doc
-        + "    # 本仓改造：非 ghcr 镜像（如 Docker Hub）不需要加速源，直接给 compose 命令\n"
-        + "    _repo, _tag = split_image_ref(image_ref or MIRROR_IMAGE)\n"
-        + '    if not _repo.startswith(f"{GHCR_REGISTRY}/"):\n'
-        + '        return "docker compose pull && docker compose up -d"\n',
-        1,
-    )
-    done.append("镜像指向")
+# A5) Docker Hub 镜像不该被拼上 ghcr 加速源
+ensure(
+    "非 ghcr 镜像（如 Docker Hub）不需要加速源",
+    '    """生成给未挂载 docker.sock 用户的宿主机更新命令提示。"""\n',
+    '    """生成给未挂载 docker.sock 用户的宿主机更新命令提示。"""\n'
+    "    # 本仓改造：非 ghcr 镜像（如 Docker Hub）不需要加速源，直接给 compose 命令\n"
+    "    _repo, _tag = split_image_ref(image_ref or MIRROR_IMAGE)\n"
+    '    if not _repo.startswith(f"{GHCR_REGISTRY}/"):\n'
+    '        return "docker compose pull && docker compose up -d"\n',
+    "manual_command 非 ghcr 分支",
+)
 
 # ---------------------------------------------------------------- B 更新检查仓库
-if f'GITHUB_OWNER = "{OWNER}"' in src:
-    print("   B) 检查更新已指向本仓，跳过")
-else:
-    old = 'GITHUB_OWNER = "Marchen-orz"'
-    if old not in src:
-        sys.exit("找不到 GITHUB_OWNER 定义，上游可能改动了该常量")
-    src = src.replace(old, f'GITHUB_OWNER = "{OWNER}"', 1)
+ensure(
+    f'GITHUB_OWNER = "{OWNER}"',
+    'GITHUB_OWNER = "Marchen-orz"',
+    f'GITHUB_OWNER = "{OWNER}"',
+    "GITHUB_OWNER",
+)
 
-    # ghcr 兜底探测路径必须写死上游：本仓不往 ghcr 发布任何包。
-    # （GITHUB_OWNER 改成我们之后，这一行若仍用 f-string 推导会得到一个不存在的路径）
-    old_ghcr = 'GHCR_IMAGE_PATH = f"{GITHUB_OWNER.lower()}/{GITHUB_REPO_NAME.lower()}"'
-    if old_ghcr not in src:
-        sys.exit("找不到 GHCR_IMAGE_PATH 定义")
-    src = src.replace(
-        old_ghcr,
-        "# 本仓改造：ghcr 兜底探测仍指上游（本仓不发布到 ghcr；镜像走 MIRROR_IMAGE）\n"
+# ghcr 兜底探测路径必须写死上游：本仓不往 ghcr 发布任何包。
+# （GITHUB_OWNER 改成我们之后，这一行若仍用 f-string 推导会得到一个不存在的路径）
+# 上游 2026-12 改成了 f"{GITHUB_OWNER.lower()}/miyouqian"，所以按整行替换。
+if 'GHCR_IMAGE_PATH = "marchen-orz/miyouqian"' not in src:
+    src, n = re.subn(
+        r'^GHCR_IMAGE_PATH = .*$',
+        '# 本仓改造：ghcr 兜底探测仍指上游（本仓不发布到 ghcr；镜像走 MIRROR_IMAGE）\n'
         'GHCR_IMAGE_PATH = "marchen-orz/miyouqian"',
-        1,
+        src,
+        count=1,
+        flags=re.M,
     )
-    done.append("检查更新仓库")
+    if n != 1:
+        sys.exit("找不到 GHCR_IMAGE_PATH 定义")
+    applied.append("GHCR_IMAGE_PATH")
 
-if done:
+if applied:
     p.write_text(src, encoding="utf-8")
-    print("   (已应用：%s)" % "、".join(done))
+    print("   (已应用：%s)" % "、".join(applied))
+else:
+    print("   (全部已是本仓状态，跳过)")
 
 final = p.read_text(encoding="utf-8")
 for needle in (
@@ -267,15 +285,19 @@ echo "✅ 兜底源补丁完成"
 echo "=== 3c) 补丁：本地版本号改读镜像内 .build-info ==="
 python3 - <<'PYCHK' || fail "updater.py 版本号来源补丁失败"
 import pathlib
+import re
 import sys
 
 p = pathlib.Path("miyouqian/core/updater.py")
 src = p.read_text(encoding="utf-8")
 
 MARK = "_build_info"
-OLD = (
-    '        info["commit"] = str(os.environ.get("MIYOUQIAN_BUILD_COMMIT") or "").strip().lower()\n'
-    '        info["commit_time"] = str(os.environ.get("MIYOUQIAN_BUILD_TIME") or "").strip()\n'
+# 上游 2026-12-13 把 commit_time 改成了三行（BUILD_DATE 优先、BUILD_TIME 兜底），
+# 所以这里按「从 commit 赋值到 commit_time 的 .strip() 结束」整体匹配，不再写死行数。
+OLD_RE = re.compile(
+    r'        info\["commit"\] = str\(os\.environ\.get\("MIYOUQIAN_BUILD_COMMIT"\).*?'
+    r'info\["commit_time"\] = .*?\.strip\(\)\n',
+    re.S,
 )
 NEW = (
     "        # 本仓改造：优先读镜像内的 .build-info（见 mirror/Dockerfile）。\n"
@@ -292,26 +314,31 @@ NEW = (
     '        info["commit"] = (\n'
     "            " + MARK + '.get("commit")\n'
     '            or str(os.environ.get("MIYOUQIAN_BUILD_COMMIT") or "")\n'
-    '        ).strip().lower()\n'
+    "        ).strip().lower()\n"
     '        info["commit_time"] = (\n'
     "            " + MARK + '.get("time")\n'
-    '            or str(os.environ.get("MIYOUQIAN_BUILD_TIME") or "")\n'
-    '        ).strip()\n'
+    '            or str(\n'
+    '                os.environ.get("MIYOUQIAN_BUILD_DATE")\n'
+    '                or os.environ.get("MIYOUQIAN_BUILD_TIME")\n'
+    '                or ""\n'
+    "            )\n"
+    "        ).strip()\n"
 )
 
 if MARK in src:
     print("   (已改为读 .build-info，跳过)")
-elif OLD in src:
-    src = src.replace(OLD, NEW, 1)
+else:
+    m = OLD_RE.search(src)
+    if not m:
+        sys.exit("找不到 get_local_version 里读取 BUILD_COMMIT 的两行，上游可能改动了该函数")
+    src = src[: m.start()] + NEW + src[m.end() :]
     p.write_text(src, encoding="utf-8")
     print("   (已改为文件优先，环境变量兜底)")
-else:
-    sys.exit("找不到 get_local_version 里读取 BUILD_COMMIT 的两行，上游可能改动了该函数")
 
 final = p.read_text(encoding="utf-8")
 if MARK not in final:
     sys.exit("版本号来源补丁校验失败：标记缺失")
-if OLD in final:
+if '        info["commit"] = str(os.environ.get("MIYOUQIAN_BUILD_COMMIT")' in final:
     sys.exit("版本号来源补丁校验失败：仍是环境变量优先")
 print("   ✅ 校验通过（本地版本 = 镜像内 .build-info，Env 仅兜底）")
 PYCHK
