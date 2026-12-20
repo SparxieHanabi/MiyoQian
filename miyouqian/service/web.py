@@ -39,6 +39,7 @@ from ..core.config import (
     log_path,
     normalize_config,
     normalize_push_channels,
+    preserve_account_cloud_tokens,
     preserve_shop_plan_runtime,
     save_config,
     update_notify_state_path,
@@ -373,7 +374,12 @@ class WebApp:
 
     def get_config(self) -> dict[str, Any]:
         with self.lock:
-            return json.loads(json.dumps(self.config, ensure_ascii=False))
+            payload = json.loads(json.dumps(self.config, ensure_ascii=False))
+        for account in payload.get("accounts", []):
+            cloud = account.get("cloud_games")
+            if isinstance(cloud, dict):
+                cloud.pop("tokens", None)
+        return payload
 
     def set_config(self, payload: dict[str, Any]) -> None:
         if not isinstance(payload, dict):
@@ -386,6 +392,7 @@ class WebApp:
         with self.lock:
             old_config = copy.deepcopy(self.config)
             preserve_push_channel_secrets(old_config, payload)
+            preserve_account_cloud_tokens(old_config, payload)
             preserve_shop_plan_runtime(old_config, payload)
             # 设备档案只通过「设备信息」的专用接口改；页面里那份可能是旧的，
             # 照单全收会把刚申请到的 device_fp 覆盖掉
@@ -566,6 +573,21 @@ class WebApp:
             view = devicelib.device_view(self.config["device"])
         self.log(f"已重新生成虚拟设备: {view['name']}", "device")
         return {"device": view}
+
+    def account_points(self, uid: str) -> dict[str, Any]:
+        with self.lock:
+            index = find_account_index_by_stuid(self.config.get("accounts") or [], uid)
+            if index is None:
+                raise ValueError("未找到国服账号")
+            config = copy.deepcopy(self.config)
+        account = config["accounts"][index]
+        cookie_before = str(account.get("cookie") or "")
+        if not cookie_before.strip():
+            raise ValueError("账号未登录")
+        with ApiClient(timeout=8.0) as client:
+            points = ShopExchange(client, config, account).points()
+        self._keep_refreshed_cookie(account, cookie_before)
+        return {"points": points}
 
     def shop_account_meta(self, account_index: int, game_biz: str = "") -> dict[str, Any]:
         account = self._account_by_index(account_index)
@@ -1747,6 +1769,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/status":
                 self.send_json(self.app.status())
+                return
+            if path == "/api/account/points":
+                self.send_json(self.app.account_points(first_query(query, "uid", "")))
                 return
             if path == "/api/account/avatars":
                 uids = [uid.strip() for uid in first_query(query, "uids").split(",")]

@@ -21,7 +21,7 @@ const cloudGameOptions = [
 
 const pushChannelOptions = [
   ["pushplus", "pushplus"],
-  ["serverchan", "Server酱³"],
+  ["serverchan", "Server酱 Max"],
   ["telegram", "Telegram"],
   ["dingrobot", "钉钉机器人"],
   ["feishubot", "飞书机器人"],
@@ -131,7 +131,7 @@ let starPromptShownThisVisit = false;
 let starPromptStatusInitialized = false;
 let lastSchedulerRunning = false;
 let lastSchedulerRunAt = "";
-const LOG_PANEL_GAP = 24;        // 日志栏贴着窗口底部时留的边距
+const LOG_PANEL_GAP = 16;        // 日志栏贴着窗口底部时留的边距（与桌面端 .shell 上下边距对齐）
 const LOG_PANEL_TOP = 16;        // 同 CSS 里 .side-column 的 sticky top
 let logFitQueued = false;
 const DEFAULT_AVATAR = "/assets/paimon-avatar-192.webp";
@@ -178,7 +178,7 @@ function showToast(message) {
   toastTimer = setTimeout(() => toast.classList.remove("show"), Math.min(15000, Math.max(2600, String(message).length * 90)));
 }
 
-async function loadConfig() {
+async function loadConfig({ checkUpdate = false } = {}) {
   config = await api("/api/config");
   config.accounts = (config.accounts || []).map((account) => ({
     ...account,
@@ -188,7 +188,12 @@ async function loadConfig() {
   renderConfig();
   loadAllPlanAddresses();
   loadDevice();
-  loadUpdateStatus({ triggerAutoCheck: true });
+  if (checkUpdate) {
+    updatePageChecked = true;
+    checkForUpdate({ silent: true });
+  } else {
+    loadUpdateStatus({ triggerAutoCheck: true });
+  }
 }
 
 function renderConfig() {
@@ -302,8 +307,6 @@ function updateTaskDependencyState() {
       state.textContent = bbsToggle.checked ? bbsStateText(smart.checked, count) : "已关闭";
     }
   }
-
-  updateAccountCloudGameInputs();
 }
 
 function setTaskGroupDisabled(groupId, selector, disabled) {
@@ -361,16 +364,6 @@ function renderTaskButtons() {
     .join("");
   host.querySelectorAll("[data-open-task]").forEach((button) => {
     button.addEventListener("click", () => openTaskModal(button.dataset.openTask));
-  });
-}
-
-function updateAccountCloudGameInputs() {
-  document.querySelectorAll(".account-cloud").forEach((section) => {
-    section.classList.remove("is-disabled");
-  });
-  document.querySelectorAll("[data-account-cloud-token]").forEach((input) => {
-    const isStarrail = input.dataset.accountCloudToken === "starrail";
-    input.disabled = isStarrail;
   });
 }
 
@@ -781,7 +774,7 @@ function renderTaskModalBody() {
       <div class="task-group" id="cloudGameTaskGroup">
         <div class="choice-toggles cols-3" id="cloudGameChips"></div>
       </div>
-      <p class="task-note">仅对国服账号生效，国际服账号会自动跳过。</p>
+      <p class="task-note">仅对国服账号生效，国际服账号会自动跳过；在账号卡片的「云游戏凭证」中勾选对应游戏，凭证会通过米游社登录自动获取与刷新。</p>
     `;
     renderCloudGames();
     return;
@@ -959,7 +952,7 @@ function pushChannelFields(provider, channel) {
       field("topic", "群组编码")
     ],
     serverchan: [
-      field("sendkey", "SendKey", "password"),
+      field("sendkey", "SendKey", "password", 'placeholder="scx-1234-xxxx（兼容旧版 sctp）"'),
       field("uid", "UID（可留空，自动从 SendKey 解析）"),
     ],
     qq: [
@@ -1560,6 +1553,29 @@ function revealAccount(index) {
   else if (below > 0) list.scrollTop += below;
 }
 
+const accountBalances = new Map();
+let balanceTasksRunning = false;
+
+function refreshAccountBalances() {
+  accountBalances.clear();
+  loadAccountBalances();
+}
+
+function loadAccountBalances() {
+  document.querySelectorAll("[data-balance-uid]").forEach(async (label) => {
+    const uid = label.dataset.balanceUid;
+    if (!accountBalances.has(uid)) {
+      const request = api(`/api/account/points?uid=${encodeURIComponent(uid)}`)
+        .then(shopBalance)
+        .catch(() => null);
+      accountBalances.set(uid, request);
+    }
+    const request = accountBalances.get(uid);
+    const balance = await request;
+    if (accountBalances.get(uid) === request) label.textContent = `米游币 ${balance ?? "—"}`;
+  });
+}
+
 function renderAccounts() {
   const accounts = config.accounts || [];
   const cards = accounts
@@ -1691,6 +1707,7 @@ function renderAccounts() {
   updateTaskDependencyState();
   document.querySelectorAll(".acc-avatar.is-remote").forEach(bindAvatarFallback);
   loadAccountAvatars();
+  loadAccountBalances();
 }
 
 // 米游社头像加载失败（被拦、链接失效）就退回默认头像，下次重绘也不再用这个地址
@@ -1755,6 +1772,7 @@ function forgetAccountAvatar(account) {
   if (!key) return;
   delete accountAvatars[key];
   avatarRequested.delete(key);
+  accountBalances.delete(key);
 }
 
 // 服务器只能在还没登录时选；登录之后凭证属于哪一边就固定了
@@ -1792,15 +1810,18 @@ function accountCard(account, index) {
        <input data-field="name" type="hidden" value="${escapeAttr(account.name || "")}" />`;
   const cloudChip = overseas
     ? ""
-    : `<span class="acc-chip ${cloudCount ? "on" : ""}">
-         <svg><use href="#i-cloud"></use></svg>${cloudCount ? `云游戏 ${cloudCount}/2` : "云游戏未配置"}
+    : `<span class="acc-chip ${cloudCount ? "on" : ""}" data-cloud-chip="${index}">
+         <svg><use href="#i-cloud"></use></svg>${cloudCount ? `云游戏 ${cloudCount}/2` : "云游戏未勾选"}
        </span>`;
   const loginHint = overseas
     ? "点「粘贴 Cookie」填入 HoYoLAB 的 cookie"
     : "点「登录方式」扫码或验证码登录";
   // 编辑态还没有登录按钮，只留名字长度提示；登录引导等保存后再出现
+  const balanceChip = loggedIn && !overseas
+    ? `<span class="acc-chip" data-balance-uid="${escapeAttr(account.stuid)}">米游币 …</span>`
+    : "";
   const meta = loggedIn
-    ? `<span class="acc-uid">UID ${escapeHtml(account.stuid)}</span>${cloudChip}`
+    ? `<span class="acc-uid">UID ${escapeHtml(account.stuid)}</span>${balanceChip}${cloudChip}`
     : editing
       ? ""
       : `<span>还没有登录，${loginHint}</span>`;
@@ -1809,7 +1830,7 @@ function accountCard(account, index) {
     : loggedIn ? "刷新登录" : "登录方式";
   const cloudButton = overseas
     ? ""
-    : `<button class="ghost ${cloudOpen || cloudCount ? "is-active" : ""}" type="button" data-toggle-cloud="${index}" title="云游戏签到凭证">
+    : `<button class="ghost ${cloudOpen || cloudCount ? "is-active" : ""}" type="button" data-toggle-cloud="${index}" title="云游戏签到">
          <svg><use href="#i-cloud"></use></svg>
          <span>云游戏凭证</span>
        </button>`;
@@ -1858,31 +1879,35 @@ function accountCard(account, index) {
       <input data-field="stoken" type="hidden" value="${escapeAttr(account.stoken || "")}" />
       <input data-field="mid" type="hidden" value="${escapeAttr(account.mid || "")}" />
       <textarea class="hidden-field" data-field="cookie">${escapeHtml(account.cookie || "")}</textarea>
-      ${overseas ? accountCloudGameHiddenFields(account.cloud_games?.tokens || {}) : accountCloudGameFields(account, index)}
+      ${overseas ? "" : accountCloudGameFields(account, index)}
       <div class="account-login-slot" data-login-slot="${index}"></div>
     </article>
   `;
 }
 
+function accountCloudEnabled(account) {
+  const raw = account?.cloud_games?.enabled;
+  if (!Array.isArray(raw)) return [];
+  return ["genshin", "zzz"].filter((key) => raw.includes(key));
+}
+
 function accountCloudCount(account) {
-  const tokens = account.cloud_games?.tokens || {};
-  return ["genshin", "zzz"].filter((key) => String(tokens[key] || "").trim()).length;
+  return accountCloudEnabled(account).length;
 }
 
 function accountCloudGameFields(account, index) {
-  const cloudGames = account.cloud_games || {};
-  const tokens = cloudGames.tokens || {};
+  const enabled = new Set(accountCloudEnabled(account));
   if (!expandedCloudAccounts.has(index)) {
-    return accountCloudGameHiddenFields(tokens);
+    return accountCloudGameHiddenFields(enabled);
   }
-  const rows = cloudGameOptions
+  const toggles = cloudGameOptions
     .map(([key, label, disabled, reason]) => {
       const title = reason ? ` title="${escapeAttr(reason)}"` : "";
-      const placeholder = disabled ? "不可配置" : "x-rpc-combo_token";
+      const checked = !disabled && enabled.has(key);
       return `
-        <label class="cloud-token-row ${disabled ? "disabled" : ""}"${title}>
+        <label class="choice-toggle ${disabled ? "is-disabled" : ""}"${title}>
+          <input type="checkbox" data-account-cloud-game="${key}" ${checked ? "checked" : ""} ${disabled ? 'data-cloud-game-disabled="1" disabled' : "data-autosave"} />
           <span>${label}</span>
-          <input data-account-cloud-token="${key}" type="password" value="${escapeAttr(tokens[key] || "")}" placeholder="${placeholder}" autocomplete="off" data-autosave ${disabled ? "disabled" : ""} />
         </label>
       `;
     })
@@ -1891,18 +1916,33 @@ function accountCloudGameFields(account, index) {
     <div class="account-cloud">
       <div class="account-subhead">
         <strong>云游戏签到</strong>
-        <small>从云游戏网页请求头复制 X-Rpc-Combo_token</small>
+        <small>使用米游社登录自动获取并刷新凭证</small>
       </div>
-      <div class="cloud-token-list">${rows}</div>
+      <div class="choice-toggles cols-3">${toggles}</div>
     </div>
   `;
 }
 
-function accountCloudGameHiddenFields(tokens) {
+function accountCloudGameHiddenFields(enabled) {
   return `
-    <input data-account-cloud-token="genshin" type="hidden" value="${escapeAttr(tokens.genshin || "")}" />
-    <input data-account-cloud-token="zzz" type="hidden" value="${escapeAttr(tokens.zzz || "")}" />
+    <input data-account-cloud-enabled="genshin" type="hidden" value="${enabled.has("genshin") ? "1" : "0"}" />
+    <input data-account-cloud-enabled="zzz" type="hidden" value="${enabled.has("zzz") ? "1" : "0"}" />
   `;
+}
+
+function syncAccountCloudBadge(row) {
+  if (!row) return;
+  const index = Number(row.dataset.index);
+  const count = collectAccountCloudGames(row).enabled.length;
+  const chip = row.querySelector(`[data-cloud-chip="${index}"]`);
+  if (chip) {
+    chip.classList.toggle("on", count > 0);
+    chip.innerHTML = `<svg><use href="#i-cloud"></use></svg>${count ? `云游戏 ${count}/2` : "云游戏未勾选"}`;
+  }
+  const button = row.querySelector(`[data-toggle-cloud="${index}"]`);
+  if (button) {
+    button.classList.toggle("is-active", expandedCloudAccounts.has(index) || count > 0);
+  }
 }
 
 function shiftExpandedCloudAccounts(removedIndex) {
@@ -2016,16 +2056,23 @@ function collectCaptchaChannel(row) {
 }
 
 function collectAccountCloudGames(row) {
-  const tokens = {};
-  row.querySelectorAll("[data-account-cloud-token]").forEach((field) => {
-    tokens[field.dataset.accountCloudToken] = field.value.trim();
+  const checkboxes = Array.from(
+    row.querySelectorAll("[data-account-cloud-game]:not([data-cloud-game-disabled])"),
+  );
+  if (checkboxes.length > 0) {
+    return {
+      enabled: checkboxes
+        .filter((field) => field.checked)
+        .map((field) => field.dataset.accountCloudGame),
+    };
+  }
+  const enabled = [];
+  row.querySelectorAll("[data-account-cloud-enabled]").forEach((field) => {
+    if (field.value === "1") {
+      enabled.push(field.dataset.accountCloudEnabled);
+    }
   });
-  return {
-    tokens: {
-      genshin: tokens.genshin || "",
-      zzz: tokens.zzz || "",
-    },
-  };
+  return { enabled };
 }
 
 function timestampToLocalInput(value) {
@@ -2156,6 +2203,11 @@ async function refreshStatus() {
   const scheduler = status.scheduler || {};
   const exchangeScheduler = status.exchange_scheduler || {};
   const shopExchange = status.shop_exchange || null;
+  const tasksRunning = Boolean(scheduler.running || exchangeScheduler.running_count);
+  if (balanceTasksRunning && !tasksRunning) {
+    refreshAccountBalances();
+  }
+  balanceTasksRunning = tasksRunning;
   const login = status.login || {};
   const logs = status.logs || [];
   const accounts = config?.accounts || [];
@@ -3084,7 +3136,7 @@ function emptyAccount(name) {
 }
 
 function emptyAccountCloudGames() {
-  return { tokens: { genshin: "", zzz: "" } };
+  return { enabled: [] };
 }
 
 function nextAccountName() {
@@ -3203,25 +3255,172 @@ function escapeAttr(value) {
   return escapeHtml(value);
 }
 
-function switchView(view) {
-  activeView = view || "dashboard";
+const VIEW_ORDER = ["dashboard", "shop"];
+const VIEW_LEAVE_MS = 130;
+const VIEW_ENTER_MS = 320;
+const VIEW_ANIM_CLASSES = [
+  "is-leaving-forward",
+  "is-leaving-backward",
+  "is-entering-forward",
+  "is-entering-backward",
+];
+let viewSwitchSeq = 0;
+let viewLeaveTimer = 0;
+let viewEnterTimer = 0;
+
+function prefersReducedMotion() {
+  return Boolean(
+    typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
+  );
+}
+
+function clearViewAnimClasses(panel) {
+  panel?.classList?.remove?.(...VIEW_ANIM_CLASSES);
+}
+
+function updateViewSwitchControls(targetView) {
+  document.querySelectorAll(".view-switch").forEach((switcher) => {
+    if (switcher.dataset) switcher.dataset.activeView = targetView;
+  });
   document.querySelectorAll("[data-view]").forEach((button) => {
-    button.classList.toggle("is-active", button.dataset.view === activeView);
+    const active = button.dataset.view === targetView;
+    button.classList.toggle("is-active", active);
+    button.setAttribute?.("aria-selected", active ? "true" : "false");
   });
-  document.querySelectorAll("[data-view-panel]").forEach((panel) => {
-    panel.classList.toggle("is-hidden", panel.dataset.viewPanel !== activeView);
+}
+
+function applyViewState(targetView, { direction = "", animateEnter = false } = {}) {
+  const panels = Array.from(document.querySelectorAll("[data-view-panel]"));
+  let enteredPanel = null;
+  panels.forEach((panel) => {
+    clearViewAnimClasses(panel);
+    const isTarget = panel.dataset.viewPanel === targetView;
+    panel.classList.toggle("is-hidden", !isTarget);
+    if (isTarget) enteredPanel = panel;
   });
+
   document.querySelectorAll("[data-view-actions]").forEach((actions) => {
-    actions.classList.toggle(
-      "is-hidden",
-      actions.dataset.viewActions !== activeView,
-    );
+    actions.classList.remove("is-view-actions-leave", "is-view-actions-enter");
+    const isTarget = actions.dataset.viewActions === targetView;
+    actions.classList.toggle("is-hidden", !isTarget);
+    if (isTarget && animateEnter) {
+      void actions.offsetWidth;
+      actions.classList.add("is-view-actions-enter");
+    }
   });
-  if (activeView === "shop") renderShopPlans(false);
-  if (activeView === "shop" && !shopGoods.length && !shopGoodsLoading) {
+
+  if (animateEnter && enteredPanel && direction) {
+    // 强制重排，保证快速连续切换后重新触发进场曲线动画
+    void enteredPanel.offsetWidth;
+    enteredPanel.classList.add(`is-entering-${direction}`);
+    const seq = viewSwitchSeq;
+    const finishEnter = () => {
+      if (seq !== viewSwitchSeq) return;
+      viewEnterTimer = 0;
+      clearViewAnimClasses(enteredPanel);
+      document.querySelectorAll("[data-view-actions]").forEach((actions) => {
+        actions.classList.remove("is-view-actions-enter");
+      });
+      scheduleLogFit();
+    };
+    const onAnimEnd = (event) => {
+      if (event?.target && event.target !== enteredPanel) return;
+      enteredPanel.removeEventListener?.("animationend", onAnimEnd);
+      if (viewEnterTimer) {
+        clearTimeout(viewEnterTimer);
+        viewEnterTimer = 0;
+      }
+      finishEnter();
+    };
+    enteredPanel.addEventListener?.("animationend", onAnimEnd);
+    viewEnterTimer = setTimeout(() => {
+      enteredPanel.removeEventListener?.("animationend", onAnimEnd);
+      finishEnter();
+    }, VIEW_ENTER_MS + 60);
+  }
+
+  if (targetView === "shop") renderShopPlans(false);
+  if (targetView === "shop" && !shopGoods.length && !shopGoodsLoading) {
     loadShopGoods().catch((error) => showToast(error.message));
   }
   scheduleLogFit();
+}
+
+function switchView(view, { animate = true } = {}) {
+  const targetView = view || "dashboard";
+  const prevView = activeView;
+  const panels = Array.from(document.querySelectorAll("[data-view-panel]"));
+  const currentPanel = panels.find(
+    (panel) => !panel.classList?.contains?.("is-hidden"),
+  );
+  const targetPanel = panels.find(
+    (panel) => panel.dataset.viewPanel === targetView,
+  );
+  const isSameVisible =
+    prevView === targetView &&
+    currentPanel === targetPanel &&
+    !viewLeaveTimer;
+
+  activeView = targetView;
+  updateViewSwitchControls(targetView);
+
+  if (isSameVisible && currentPanel) {
+    return;
+  }
+
+  viewSwitchSeq += 1;
+  const seq = viewSwitchSeq;
+  if (viewLeaveTimer) {
+    clearTimeout(viewLeaveTimer);
+    viewLeaveTimer = 0;
+  }
+  if (viewEnterTimer) {
+    clearTimeout(viewEnterTimer);
+    viewEnterTimer = 0;
+  }
+
+  const canAnimate =
+    animate &&
+    !prefersReducedMotion() &&
+    typeof window !== "undefined" &&
+    currentPanel &&
+    targetPanel &&
+    currentPanel !== targetPanel;
+
+  if (!canAnimate) {
+    applyViewState(targetView, { animateEnter: false });
+    return;
+  }
+
+  const fromIdx = VIEW_ORDER.indexOf(currentPanel.dataset.viewPanel);
+  const toIdx = VIEW_ORDER.indexOf(targetView);
+  const direction = toIdx >= fromIdx ? "forward" : "backward";
+
+  panels.forEach(clearViewAnimClasses);
+  void currentPanel.offsetWidth;
+  currentPanel.classList.add(`is-leaving-${direction}`);
+
+  document.querySelectorAll("[data-view-actions]").forEach((actions) => {
+    actions.classList.remove("is-view-actions-enter", "is-view-actions-leave");
+    if (
+      !actions.classList?.contains?.("is-hidden") &&
+      actions.dataset.viewActions !== targetView
+    ) {
+      actions.classList.add("is-view-actions-leave");
+    }
+  });
+
+  const completeLeave = () => {
+    if (seq !== viewSwitchSeq) return;
+    viewLeaveTimer = 0;
+    if (typeof window !== "undefined" && window.scrollY > 0) {
+      window.scrollTo?.(0, 0);
+    }
+    applyViewState(targetView, { direction, animateEnter: true });
+  };
+
+  viewLeaveTimer = setTimeout(completeLeave, VIEW_LEAVE_MS);
 }
 
 // 左侧各栏的展开状态记在浏览器里；从没记过就保持 HTML 里默认展开的前两栏
@@ -3257,7 +3456,7 @@ function initPanelState() {
   });
 }
 
-// 日志栏：页面滚动时贴在可视区右侧，高度补满到窗口底部（窄屏不处理）
+// 日志栏：页面滚动时贴在可视区右侧，高度实时补满到窗口底部（窄屏不处理）
 function fitLogPanel() {
   const side = document.querySelector(".side-column");
   if (!side) return;
@@ -3650,6 +3849,7 @@ function updateReminderBanner() {
   const dismissedCommit = readDismissedUpdateCommit();
   const shouldShow = hasUpdate && (!remoteCommit || dismissedCommit !== remoteCommit);
   banner.classList.toggle("is-hidden", !shouldShow);
+  scheduleLogFit();
   if (!shouldShow) return;
 
   const titleEl = $("updateBannerTitle");
@@ -4059,8 +4259,8 @@ function renderUpdatePanel() {
   `;
 }
 
-async function checkForUpdate() {
-  if (updateBusy || updateState?.running) return;
+async function checkForUpdate({ silent = false } = {}) {
+  if (updateBusy || updateState?.running || updateState?.status === "restarting") return;
   updateBusy = "check";
   updateError = "";
   renderUpdatePanel();
@@ -4074,12 +4274,14 @@ async function checkForUpdate() {
     const remote = data.check?.remote;
     if (data.check?.has_update) {
       showToast(`发现新版本 ${remote?.short_commit || ""}（${remote?.source || ""}）`);
-    } else {
+    } else if (!silent) {
       showToast(`当前已是最新版本（${remote?.short_commit || ""}）`);
     }
   } catch (error) {
     updateError = error.message;
-    showToast(`检查更新失败：${error.message}`);
+    if (!silent) {
+      showToast(`检查更新失败：${error.message}`);
+    }
   } finally {
     updateBusy = "";
     renderUpdatePanel();
@@ -4231,7 +4433,7 @@ function waitForServerRestart() {
 }
 
 function openUpdatePanel() {
-  switchView("dashboard");
+  switchView("dashboard", { animate: false });
   const panel = document.querySelector('details.panel[data-panel="update"]');
   if (panel) {
     panel.open = true;
@@ -4261,6 +4463,7 @@ function dismissUpdateBanner() {
   if (banner) {
     banner.classList.add("is-hidden");
   }
+  scheduleLogFit();
 }
 
 function bindUpdateEvents() {
@@ -4485,6 +4688,13 @@ function scheduleStarPrompt() {
   }
 }
 
+function refreshDashboard() {
+  refreshAccountBalances();
+  return Promise.all([loadConfig({ checkUpdate: true }), refreshStatus()]).catch(
+    (error) => showToast(error.message),
+  );
+}
+
 function bindEvents() {
   bindDeviceEvents();
   bindUpdateEvents();
@@ -4494,6 +4704,9 @@ function bindEvents() {
       });
   bindShopEvents();
   document.addEventListener("change", (event) => {
+    if (event.target?.matches?.("[data-account-cloud-game]")) {
+      syncAccountCloudBadge(event.target.closest(".account-row"));
+    }
     if (event.target?.matches?.("[data-autosave]")) {
       scheduleAutoSave();
     }
@@ -4501,16 +4714,14 @@ function bindEvents() {
   document.addEventListener("input", (event) => {
     if (
         event.target?.matches?.(
-            'input[type="time"][data-autosave], input[type="datetime-local"][data-autosave], input[type="number"][data-autosave], input[type="text"][data-autosave], select[data-autosave], [data-account-cloud-token][data-autosave]',
+            'input[type="time"][data-autosave], input[type="datetime-local"][data-autosave], input[type="number"][data-autosave], input[type="text"][data-autosave], select[data-autosave]',
         )
     ) {
       scheduleAutoSave();
     }
   });
   $("refreshBtn").addEventListener("click", () => {
-    Promise.all([loadConfig(), refreshStatus()]).catch((error) =>
-        showToast(error.message),
-    );
+    refreshDashboard();
   });
   $("runBtn").addEventListener("click", () =>
       runNow().catch((error) => showToast(error.message)),
@@ -4530,7 +4741,7 @@ if (typeof window !== "undefined") {
   window.addEventListener("scroll", scheduleLogFit, { passive: true });
   window.addEventListener("resize", scheduleLogFit);
 }
-switchView(activeView);
+switchView(activeView, { animate: false });
 
 // ---------------------------------------------------------------------------
 // 认证流程
@@ -4622,6 +4833,11 @@ function showAuthPage(passwordSet) {
 }
 
 function startApp() {
+  // 首次渲染和重新登录后都按当前账号查询，浏览器后退恢复页面时也更新一次。
+  accountBalances.clear();
+  window.onpageshow = (event) => {
+    if (event.persisted) refreshAccountBalances();
+  };
   initSelectArrows()
   injectArrowSymbol()
   loadConfig()

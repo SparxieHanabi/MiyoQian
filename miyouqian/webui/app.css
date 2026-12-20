@@ -18,10 +18,24 @@
   --acc-card-h: 138px;
   /* 所有多选的勾选图标共用这一个，用作 mask，颜色跟随 background / currentColor */
   --check-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+  /* 页面与分段切换动效曲线 */
+  --switch-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --view-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --view-ease-in: cubic-bezier(0.4, 0, 1, 1);
 }
 
 * {
   box-sizing: border-box;
+}
+
+html {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
 }
 
 body {
@@ -31,6 +45,8 @@ body {
   color: var(--text);
   font-family: Inter, "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
   line-height: 1.5;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 .select-wrapper {
   position: relative;
@@ -246,7 +262,9 @@ h2 {
 }
 
 .view-switch {
-  display: inline-flex;
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(82px, 1fr));
   align-items: center;
   justify-self: center;
   gap: 0;
@@ -254,21 +272,54 @@ h2 {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: #eaf2f8;
+  isolation: isolate;
+}
+
+.view-switch::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 7px;
+  background: var(--primary);
+  box-shadow: 0 2px 8px rgba(22, 141, 245, 0.24);
+  transform: translate3d(0, 0, 0);
+  transition: transform 320ms var(--switch-ease), box-shadow 240ms ease;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.view-switch[data-active-view="shop"]::before {
+  transform: translate3d(100%, 0, 0);
 }
 
 .view-switch button {
+  position: relative;
+  z-index: 1;
   min-width: 82px;
   min-height: 36px;
   border: 0;
   border-radius: 7px;
   padding: 0 18px;
   background: transparent;
+  color: var(--text);
   font-weight: 650;
+  transition: color 220ms ease;
 }
 
-.view-switch button.is-active {
+.view-switch button:hover:not(.is-active) {
+  border-color: transparent;
+  color: var(--primary-strong);
+  background: transparent;
+}
+
+.view-switch button.is-active,
+.view-switch button.is-active:hover {
+  border-color: transparent;
   color: #fff;
-  background: var(--primary);
+  background: transparent;
 }
 
 button {
@@ -421,6 +472,147 @@ label span,
 
 .view-panel {
   display: block;
+}
+
+.view-panel.is-leaving-forward {
+  animation: view-leave-forward 130ms var(--view-ease-in) both;
+  pointer-events: none;
+}
+
+.view-panel.is-leaving-backward {
+  animation: view-leave-backward 130ms var(--view-ease-in) both;
+  pointer-events: none;
+}
+
+.view-panel.is-entering-forward {
+  animation: view-enter-forward 320ms var(--view-ease-out) both;
+}
+
+.view-panel.is-entering-backward {
+  animation: view-enter-backward 320ms var(--view-ease-out) both;
+}
+
+.view-panel.is-entering-forward > .app-layout,
+.view-panel.is-entering-forward > .shop-layout {
+  animation: view-body-lag-forward 290ms var(--view-ease-out) 30ms both;
+}
+
+.view-panel.is-entering-backward > .app-layout,
+.view-panel.is-entering-backward > .shop-layout {
+  animation: view-body-lag-backward 290ms var(--view-ease-out) 30ms both;
+}
+
+[data-view-actions].is-view-actions-leave {
+  animation: view-actions-leave 130ms var(--view-ease-in) both;
+  pointer-events: none;
+}
+
+[data-view-actions].is-view-actions-enter {
+  animation: view-actions-enter 280ms var(--view-ease-out) both;
+}
+
+@keyframes view-leave-forward {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-16px, 0, 0);
+  }
+}
+
+@keyframes view-leave-backward {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0);
+  }
+}
+
+@keyframes view-enter-forward {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes view-enter-backward {
+  from {
+    opacity: 0;
+    transform: translate3d(-20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes view-body-lag-forward {
+  from {
+    transform: translate3d(10px, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes view-body-lag-backward {
+  from {
+    transform: translate3d(-10px, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes view-actions-leave {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(8px, 0, 0);
+  }
+}
+
+@keyframes view-actions-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(-8px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-switch::before,
+  .view-switch button {
+    transition: none;
+  }
+
+  .view-panel.is-leaving-forward,
+  .view-panel.is-leaving-backward,
+  .view-panel.is-entering-forward,
+  .view-panel.is-entering-backward,
+  .view-panel.is-entering-forward > .app-layout,
+  .view-panel.is-entering-forward > .shop-layout,
+  .view-panel.is-entering-backward > .app-layout,
+  .view-panel.is-entering-backward > .shop-layout,
+  [data-view-actions].is-view-actions-leave,
+  [data-view-actions].is-view-actions-enter {
+    animation: none;
+  }
 }
 
 .config-column,
@@ -1912,47 +2104,6 @@ a.star-modal-cta svg {
   font-size: 12px;
 }
 
-.cloud-token-list {
-  display: grid;
-  gap: 8px;
-}
-
-.cloud-token-row {
-  display: grid;
-  grid-template-columns: 84px minmax(0, 1fr);
-  gap: 10px;
-  align-items: center;
-}
-
-.cloud-token-row input {
-  min-height: 34px;
-  font-size: 13px;
-}
-
-.cloud-token-row span {
-  color: var(--text);
-  font-size: 13px;
-}
-
-.cloud-token-row.disabled span {
-  color: var(--muted);
-}
-
-.cloud-token-row.disabled input {
-  border-style: dashed;
-  color: var(--muted);
-  background: #f7fafc;
-  cursor: help;
-}
-
-.account-cloud.is-disabled .cloud-token-list {
-  opacity: 0.48;
-}
-
-.account-cloud.is-disabled input {
-  cursor: not-allowed;
-}
-
 .icon-only {
   width: 42px;
   padding: 0;
@@ -2175,6 +2326,25 @@ a.star-modal-cta svg {
   font-size: 13px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(220, 236, 255, 0.28) transparent;
+}
+
+.logs::-webkit-scrollbar {
+  width: 6px;
+}
+
+.logs::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.logs::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(220, 236, 255, 0.24);
+}
+
+.logs::-webkit-scrollbar-thumb:hover {
+  background: rgba(220, 236, 255, 0.42);
 }
 
 .log-panel {
@@ -2542,21 +2712,29 @@ a.star-modal-cta svg {
   text-align: center;
 }
 
-/* 桌面端兑换页：整页恰好一屏，左右两栏等高，商品列表和计划列表在各自栏内滚动。
-   窗口太窄或太矮时退回自然排版，由整页滚动 */
+/* 桌面端：签到页保持整页自然滚动（隐藏整页右侧滚动条，向下滚时顶栏自然上滑隐藏，
+   右侧日志栏自动吸顶撑满视窗，左侧不套多重滚动条）；兑换页保持一屏独立滚动。
+   两边统一顶栏上下间距，切换时零跳动 */
 @media (min-width: 861px) and (min-height: 560px) {
+  .shell {
+    padding: 16px 0;
+  }
+
+  .shell .topbar {
+    margin-bottom: 12px;
+  }
+
   .shell:has(.shop-view:not(.is-hidden)) {
     display: flex;
     flex-direction: column;
     height: 100vh;
     height: 100dvh;
     min-height: 0;
-    padding: 16px 0;
   }
 
-  .shell:has(.shop-view:not(.is-hidden)) .topbar {
+  .shell:has(.shop-view:not(.is-hidden)) .topbar,
+  .shell:has(.shop-view:not(.is-hidden)) .update-banner {
     flex: none;
-    margin-bottom: 12px;
   }
 
   .shop-view:not(.is-hidden) {
@@ -2621,6 +2799,24 @@ a.star-modal-cta svg {
   /* 每页数量按列表高度算出：恰好排满时，不足一张的余量由卡片均分撑满 */
   .shop-view .shop-goods.is-full {
     grid-auto-rows: 1fr;
+  }
+
+  /* 一屏布局下分页栏固定单行，避免翻页出现双省略号时折行压缩列表高度 */
+  .shop-view .shop-pagination {
+    flex-wrap: nowrap;
+    justify-content: safe center;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .shop-view .shop-pagination::-webkit-scrollbar {
+    display: none;
+  }
+
+  .shop-view .shop-pagination .page-btn,
+  .shop-view .shop-pagination .page-info {
+    flex: none;
+    white-space: nowrap;
   }
 
   /* 只有一页时分页栏也占位（隐藏），列表高度不随页数变化 */
@@ -2755,10 +2951,6 @@ a.star-modal-cta svg {
 
   .acc-actions {
     flex-wrap: wrap;
-  }
-
-  .cloud-token-row {
-    grid-template-columns: 1fr;
   }
 
   .side-column {

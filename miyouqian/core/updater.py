@@ -31,6 +31,7 @@ GITHUB_API_COMMIT_URL = f"https://api.github.com/repos/{GITHUB_REPO}/commits/{GI
 GITHUB_ARCHIVE_URL = f"https://github.com/{GITHUB_REPO}/archive/refs/heads/{GITHUB_BRANCH}.zip"
 
 GHCR_REGISTRY = "ghcr.io"
+# GHCR 镜像包名固定为 miyouqian（与 GitHub 仓库名 MiyoQian 拼写不同）
 # 本仓改造：ghcr 兜底探测仍指上游（本仓不发布到 ghcr；镜像走 MIRROR_IMAGE）
 GHCR_IMAGE_PATH = "marchen-orz/miyouqian"
 GHCR_DEFAULT_IMAGE = f"{GHCR_REGISTRY}/{GHCR_IMAGE_PATH}:latest"
@@ -603,7 +604,9 @@ def build_recreate_payload(inspected: dict[str, Any], new_image: str) -> tuple[d
         create_body["Env"] = [
             item
             for item in create_body["Env"]
-            if not str(item).startswith(("MIYOUQIAN_BUILD_COMMIT=", "MIYOUQIAN_BUILD_DATE=", "MIYOUQIAN_IN_DOCKER="))
+            if not str(item).startswith(
+                ("MIYOUQIAN_BUILD_COMMIT=", "MIYOUQIAN_BUILD_DATE=", "MIYOUQIAN_BUILD_TIME=", "MIYOUQIAN_IN_DOCKER=")
+            )
         ]
 
     # 仅保留用户显式设置的自定义 Hostname；默认等于旧短容器 ID 的交由 Docker 重新生成
@@ -766,7 +769,11 @@ def get_local_version(
         ).strip().lower()
         info["commit_time"] = (
             _build_info.get("time")
-            or str(os.environ.get("MIYOUQIAN_BUILD_TIME") or "")
+            or str(
+                os.environ.get("MIYOUQIAN_BUILD_DATE")
+                or os.environ.get("MIYOUQIAN_BUILD_TIME")
+                or ""
+            )
         ).strip()
         info["image"] = MIRROR_IMAGE
 
@@ -784,14 +791,15 @@ def get_local_version(
                     cfg_image = str((inspected.get("Config") or {}).get("Image") or "").strip()
                     if cfg_image:
                         info["image"] = cfg_image
-                    if not info["commit"]:
+                    if not info["commit"] or not info["commit_time"]:
                         img_id = str(inspected.get("Image") or "")
                         if img_id:
                             img_info = client.inspect_image(img_id)
                             labels = ((img_info.get("Config") or {}).get("Labels") or {}) if isinstance(img_info, dict) else {}
-                            rev = str(labels.get("org.opencontainers.image.revision") or "").strip().lower()
-                            if rev:
-                                info["commit"] = rev
+                            if not info["commit"]:
+                                rev = str(labels.get("org.opencontainers.image.revision") or "").strip().lower()
+                                if rev:
+                                    info["commit"] = rev
                             if not info["commit_time"]:
                                 info["commit_time"] = str(
                                     labels.get("org.opencontainers.image.created") or img_info.get("Created") or ""
@@ -965,22 +973,6 @@ def _sync_dependencies(project_root: pathlib.Path, on_progress: ProgressCallback
     return ""
 
 
-def _resolve_git_remote(project_root: pathlib.Path) -> tuple[str, str]:
-    """返回当前分支跟踪的 (remote_name, remote_branch)，若未跟踪则返回 ('', GITHUB_BRANCH)。"""
-    upstream = _run_git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], project_root, timeout=10.0)
-    if upstream.returncode == 0 and "/" in upstream.stdout.strip():
-        remote_name, branch_name = upstream.stdout.strip().split("/", 1)
-        return remote_name, branch_name
-    remotes = _run_git(["remote"], project_root, timeout=10.0)
-    if remotes.returncode == 0:
-        names = [line.strip() for line in remotes.stdout.splitlines() if line.strip()]
-        if "origin" in names:
-            return "origin", GITHUB_BRANCH
-        if names:
-            return names[0], GITHUB_BRANCH
-    return "", GITHUB_BRANCH
-
-
 def apply_git_update(
     *,
     github_mirror: str = "",
@@ -996,15 +988,13 @@ def apply_git_update(
 
     old_commit = local["commit"]
     custom_mirror = normalize_github_mirror(github_mirror) if github_mirror else ""
-    remote_name, remote_branch = _resolve_git_remote(root)
+    # 始终从上游拉取，与 check_for_updates 一致；origin 可能是用户自己的 fork
+    remote_branch = GITHUB_BRANCH
 
     fetch_targets: list[tuple[str, str]] = []
     if custom_mirror:
         fetch_targets.append((f"自定义加速源 ({urlparse(custom_mirror).netloc})", wrap_github_url(GITHUB_REPO_URL, custom_mirror)))
-    if remote_name:
-        fetch_targets.append((f"Git 远端 ({remote_name})", remote_name))
-    else:
-        fetch_targets.append(("GitHub", GITHUB_REPO_URL))
+    fetch_targets.append(("GitHub", GITHUB_REPO_URL))
     for prefix in DEFAULT_GITHUB_MIRRORS:
         if prefix == custom_mirror:
             continue
